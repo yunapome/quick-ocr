@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #111; color: #fff; font-family: sans-serif;
+      display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
+    }
+    #viewer {
+      position: relative; flex: 1; display: flex;
+      align-items: center; justify-content: center; overflow: hidden; background: #000;
+    }
+    video, canvas {
+      max-width: 100%; max-height: 100%; object-fit: contain;
+    }
+    #cropCanvas {
+      display: none; touch-action: none; cursor: crosshair;
+    }
+    #controls {
+      padding: 14px; background: #1e1e1e; display: flex;
+      flex-direction: column; gap: 10px; border-top: 1px solid #333;
+    }
+    .btn-row { display: flex; gap: 10px; }
+    button {
+      flex: 1; padding: 16px; font-size: 16px; font-weight: bold;
+      border: none; border-radius: 10px; cursor: pointer;
+    }
+    #btnCapture { background: #2563eb; color: #fff; }
+    #btnLight { background: #374151; color: #fff; flex: 0.4; }
+    #btnSend { background: #16a34a; color: #fff; display: none; }
+    #btnRetake { background: #4b5563; color: #fff; display: none; flex: 0.5; }
+    #status {
+      text-align: center; font-size: 13px; color: #d1d5db; min-height: 1.4em;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="viewer">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="cropCanvas"></canvas>
+  </div>
+
+  <div id="controls">
+    <div id="status">カメラ起動中...</div>
+    <div class="btn-row">
+      <button id="btnLight">💡ライト</button>
+      <button id="btnCapture">📸 撮影する</button>
+      <button id="btnRetake">撮り直し</button>
+      <button id="btnSend">🚀 範囲をPCへ送信</button>
+    </div>
+  </div>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('cropCanvas');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const btnCapture = document.getElementById('btnCapture');
+    const btnLight = document.getElementById('btnLight');
+    const btnSend = document.getElementById('btnSend');
+    const btnRetake = document.getElementById('btnRetake');
+
+    let stream = null;
+    let videoTrack = null;
+    let torchOn = false;
+    let capturedImg = new Image();
+
+    // 範囲選択用の座標
+    let isDrawing = false;
+    let startX = 0, startY = 0, endX = 0, endY = 0;
+    let hasSelection = false;
+
+    // 1. カメラとライトの自動起動
+    async function startCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        videoTrack = stream.getVideoTracks()[0];
+
+        // ライト自動点灯を試みる
+        await setTorch(true);
+        statusEl.textContent = '文書を映して「撮影する」を押してください';
+      } catch (err) {
+        statusEl.textContent = 'カメラ起動エラー: ' + err.message;
+      }
+    }
+
+    async function setTorch(state) {
+      if (!videoTrack) return;
+      try {
+        await videoTrack.applyConstraints({ advanced: [{ torch: state }] });
+        torchOn = state;
+        btnLight.style.background = torchOn ? '#eab308' : '#374151';
+        btnLight.style.color = torchOn ? '#000' : '#fff';
+      } catch (e) {
+        console.log('Torch制御非対応または待機中:', e);
+      }
+    }
+
+    btnLight.addEventListener('click', () => setTorch(!torchOn));
+
+    // 2. 撮影処理
+    btnCapture.addEventListener('click', () => {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      capturedImg.src = canvas.toDataURL('image/jpeg', 0.92);
+
+      // 画面切り替え
+      video.style.display = 'none';
+      canvas.style.display = 'block';
+      btnCapture.style.display = 'none';
+      btnLight.style.display = 'none';
+      btnSend.style.display = 'block';
+      btnRetake.style.display = 'block';
+
+      hasSelection = false;
+      statusEl.textContent = '指で囲むと範囲指定できます（そのまま送信も可）';
+    });
+
+    // 3. 指で四角く範囲選択（トリミング）する処理
+    function getCanvasPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: (clientX - rect.left) * (canvas.width / rect.width),
+        y: (clientY - rect.top) * (canvas.height / rect.height)
+      };
+    }
+
+    function drawOverlay() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(capturedImg, 0, 0);
+      if (!hasSelection) return;
+
+      const x = Math.min(startX, endX);
+      const y = Math.min(startY, endY);
+      const w = Math.abs(endX - startX);
+      const h = Math.abs(endY - startY);
+
+      // 選択外を少し暗くする
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // 選択範囲だけ元の明るさで再描画
+      ctx.drawImage(capturedImg, x, y, w, h, x, y, w, h);
+
+      // 赤枠を描画
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = Math.max(4, canvas.width / 200);
+      ctx.strokeRect(x, y, w, h);
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      const pos = getCanvasPos(e);
+      startX = pos.x; startY = pos.y;
+      endX = pos.x; endY = pos.y;
+      isDrawing = true;
+      hasSelection = true;
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!isDrawing) return;
+      const pos = getCanvasPos(e);
+      endX = pos.x; endY = pos.y;
+      drawOverlay();
+    });
+
+    canvas.addEventListener('pointerup', () => {
+      isDrawing = false;
+      if (Math.abs(endX - startX) < 20 || Math.abs(endY - startY) < 20) {
+        hasSelection = false;
+        drawOverlay();
+      }
+    });
+
+    // 4. 撮り直し
+    btnRetake.addEventListener('click', () => {
+      canvas.style.display = 'none';
+      video.style.display = 'block';
+      btnCapture.style.display = 'block';
+      btnLight.style.display = 'block';
+      btnSend.style.display = 'none';
+      btnRetake.style.display = 'none';
+      statusEl.textContent = '文書を映して「撮影する」を押してください';
+    });
+
+    // 5. 切り抜き画像を生成してGASへ送信
+    btnSend.addEventListener('click', () => {
+      btnSend.disabled = true;
+      btnRetake.disabled = true;
+      statusEl.textContent = '⏳ 文字を読み取ってPCへ送信中...';
+
+      const outCanvas = document.createElement('canvas');
+      const outCtx = outCanvas.getContext('2d');
+
+      if (hasSelection) {
+        const x = Math.min(startX, endX);
+        const y = Math.min(startY, endY);
+        const w = Math.abs(endX - startX);
+        const h = Math.abs(endY - startY);
+        outCanvas.width = w;
+        outCanvas.height = h;
+        outCtx.drawImage(capturedImg, x, y, w, h, 0, 0, w, h);
+      } else {
+        outCanvas.width = capturedImg.width;
+        outCanvas.height = capturedImg.height;
+        outCtx.drawImage(capturedImg, 0, 0);
+      }
+
+      const base64 = outCanvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          btnSend.disabled = false;
+          btnRetake.disabled = false;
+          if (res.success) {
+            statusEl.textContent = '✅ 送信完了！続けて次のページを撮れます';
+            btnRetake.click();
+          } else {
+            statusEl.textContent = '❌ エラー: ' + res.error;
+          }
+        })
+        .withFailureHandler((err) => {
+          btnSend.disabled = false;
+          btnRetake.disabled = false;
+          statusEl.textContent = '❌ 通信エラー: ' + err.message;
+        })
+        .processImage(base64);
+    });
+
+    startCamera();
+  </script>
+</body>
+</html>
