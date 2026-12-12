@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html>
+<html lang="ja">
 <head>
-  <base target="_top">
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>クイック文字転送</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -55,6 +56,9 @@
   </div>
 
   <script>
+    // ▼ GASの「ウェブアプリ」URL（末尾が /exec ）になっているか確認してください
+    const GAS_POST_URL = 'https://script.google.com/macros/s/AKfycbzNVwOpFJdaQBNYcZ9Mh6AiWIYAFh-UI4s31oeahMtCWw1WyJ0t0KTh90iv3AGF6T42/exec';
+
     const video = document.getElementById('video');
     const canvas = document.getElementById('cropCanvas');
     const ctx = canvas.getContext('2d');
@@ -77,18 +81,22 @@
     // 1. カメラとライトの自動起動
     async function startCamera() {
       try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('このブラウザではカメラAPIが使えません');
+        }
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: false
         });
         video.srcObject = stream;
+        await video.play();
         videoTrack = stream.getVideoTracks()[0];
 
         // ライト自動点灯を試みる
         await setTorch(true);
         statusEl.textContent = '文書を映して「撮影する」を押してください';
       } catch (err) {
-        statusEl.textContent = 'カメラ起動エラー: ' + err.message;
+        statusEl.textContent = 'カメラ起動エラー: ' + (err.name || '') + ' ' + (err.message || err);
       }
     }
 
@@ -193,8 +201,8 @@
       statusEl.textContent = '文書を映して「撮影する」を押してください';
     });
 
-    // 5. 切り抜き画像を生成してGASへ送信
-    btnSend.addEventListener('click', () => {
+    // 5. 切り抜き画像を生成してGAS（doPost）へ送信
+    btnSend.addEventListener('click', async () => {
       btnSend.disabled = true;
       btnRetake.disabled = true;
       statusEl.textContent = '⏳ 文字を読み取ってPCへ送信中...';
@@ -216,25 +224,42 @@
         outCtx.drawImage(capturedImg, 0, 0);
       }
 
-      const base64 = outCanvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+      // 横幅1024px以内に縮小して送信を高速化
+      const maxWidth = 1024;
+      let sendCanvas = outCanvas;
+      if (outCanvas.width > maxWidth) {
+        const scale = maxWidth / outCanvas.width;
+        sendCanvas = document.createElement('canvas');
+        sendCanvas.width = maxWidth;
+        sendCanvas.height = Math.round(outCanvas.height * scale);
+        const sendCtx = sendCanvas.getContext('2d');
+        sendCtx.drawImage(outCanvas, 0, 0, sendCanvas.width, sendCanvas.height);
+      }
 
-      google.script.run
-        .withSuccessHandler((res) => {
-          btnSend.disabled = false;
-          btnRetake.disabled = false;
-          if (res.success) {
-            statusEl.textContent = '✅ 送信完了！続けて次のページを撮れます';
-            btnRetake.click();
-          } else {
-            statusEl.textContent = '❌ エラー: ' + res.error;
-          }
-        })
-        .withFailureHandler((err) => {
-          btnSend.disabled = false;
-          btnRetake.disabled = false;
-          statusEl.textContent = '❌ 通信エラー: ' + err.message;
-        })
-        .processImage(base64);
+      const base64 = sendCanvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+
+      try {
+        const response = await fetch(GAS_POST_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ image: base64 })
+        });
+        const res = await response.json();
+
+        btnSend.disabled = false;
+        btnRetake.disabled = false;
+
+        if (res.success) {
+          statusEl.textContent = '✅ 送信完了！続けて次のページを撮れます';
+          btnRetake.click();
+        } else {
+          statusEl.textContent = '❌ 処理エラー: ' + res.error;
+        }
+      } catch (err) {
+        btnSend.disabled = false;
+        btnRetake.disabled = false;
+        statusEl.textContent = '❌ 通信エラー: ' + (err.name || '') + ' / ' + (err.message || err);
+      }
     });
 
     startCamera();
